@@ -1,0 +1,10 @@
+{
+  "_comment": "Copy to events.json (git ignores it) and add your own dated changes. Each event: date (YYYY-MM-DD), label, kind (any word, e.g. hvac, ev, plan, other), optional id, optional placeholder (true for a planned date). The list can be empty.",
+  "_example": {
+    "date": "2025-06-01",
+    "label": "New AC unit installed",
+    "kind": "hvac",
+    "placeholder": false
+  },
+  "events": []
+}

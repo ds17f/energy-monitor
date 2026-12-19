@@ -1,0 +1,11 @@
+.git
+.github
+.env
+.env.*
+data-local/
+seed/
+events.json
+*.csv
+*.db
+__pycache__/
+tests/

@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Home energy monitor</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="top">
+  <div>
+    <h1>Home energy monitor</h1>
+    <p id="status" class="status" aria-live="polite">Loading...</p>
+  </div>
+  <div class="actions">
+    <button id="btn-update" type="button">Update now</button>
+    <button id="btn-theme" type="button" aria-label="Switch light or dark theme">Theme</button>
+  </div>
+</header>
+
+<main>
+  <section id="tiles" class="tiles" aria-label="Summary"></section>
+
+  <section class="card" id="sec-profile">
+    <div class="card-head">
+      <h2>Average load by hour, before and after a change</h2>
+      <div class="controls">
+        <label>Change <select id="sel-event"></select></label>
+        <label id="lbl-date" hidden>Date <input type="date" id="in-date"></label>
+        <label>Window <select id="sel-days">
+          <option value="14">14 days</option><option value="30" selected>30 days</option>
+          <option value="60">60 days</option><option value="90">90 days</option></select></label>
+        <label>Days <select id="sel-daytype">
+          <option value="all">All</option><option value="weekday">Weekdays</option>
+          <option value="weekend">Weekends</option></select></label>
+      </div>
+    </div>
+    <p class="sub" id="profile-sub"></p>
+    <div class="legend" id="profile-legend"></div>
+    <div class="chart" id="c-profile"></div>
+    <div id="profile-table" class="cmp-table"></div>
+    <p class="note">Weather changes the AC load. Compare with the same dates last year in the table.
+      The shaded bands show the E-28 super off-peak hours (8 a.m.-3 p.m.) and on-peak hours (6-9 p.m., weekdays).</p>
+    <button class="tbl-btn" type="button" data-for="profile">Show data table</button>
+    <div class="tbl" id="tbl-profile" hidden></div>
+  </section>
+
+  <section class="card" id="sec-daily">
+    <div class="card-head">
+      <h2>Daily usage</h2>
+      <div class="seg" id="seg-daily" role="group" aria-label="Range">
+        <button type="button" data-r="30">30d</button><button type="button" data-r="90" class="on">90d</button>
+        <button type="button" data-r="365">1y</button><button type="button" data-r="all">All</button>
+      </div>
+    </div>
+    <div class="legend" id="daily-legend"></div>
+    <div class="chart" id="c-daily"></div>
+    <button class="tbl-btn" type="button" data-for="daily">Show data table</button>
+    <div class="tbl" id="tbl-daily" hidden></div>
+  </section>
+
+  <section class="card" id="sec-heat">
+    <div class="card-head">
+      <h2>Usage by day and hour</h2>
+      <div class="seg" id="seg-heat" role="group" aria-label="Range">
+        <button type="button" data-r="30">30d</button><button type="button" data-r="90" class="on">90d</button>
+        <button type="button" data-r="180">180d</button><button type="button" data-r="365">1y</button>
+      </div>
+    </div>
+    <p class="sub">Each cell is one hour. Dark cells use more kWh. Repeated blocks show scheduled loads.</p>
+    <div class="legend" id="heat-legend"></div>
+    <div class="chart scroll-x" id="c-heat"></div>
+    <button class="tbl-btn" type="button" data-for="heat">Show data table</button>
+    <div class="tbl" id="tbl-heat" hidden></div>
+  </section>
+
+  <section class="card" id="sec-yoy">
+    <div class="card-head">
+      <h2>Year over year</h2>
+      <div class="seg" id="seg-yoy" role="group" aria-label="Measure">
+        <button type="button" data-r="kwh" class="on">Total kWh</button>
+        <button type="button" data-r="per_day">kWh per day</button>
+      </div>
+    </div>
+    <p class="sub">Months of each year on top of each other. Use the same month of last year for a fair comparison.</p>
+    <div class="legend" id="yoy-legend"></div>
+    <div class="chart" id="c-yoy"></div>
+    <button class="tbl-btn" type="button" data-for="yoy">Show data table</button>
+    <div class="tbl" id="tbl-yoy" hidden></div>
+  </section>
+
+  <details class="card" id="sec-cost">
+    <summary><h2>Cost (secondary)</h2></summary>
+    <p class="sub">Billed cost for each month, and the same usage priced on E-23 and E-28.
+      This separates a change in usage from a change in plan. Plan prices have no taxes or monthly service charge.
+      Billed cost has them, so it is a little higher.</p>
+    <div class="legend" id="cost-legend"></div>
+    <div class="chart" id="c-cost"></div>
+    <button class="tbl-btn" type="button" data-for="cost">Show data table</button>
+    <div class="tbl" id="tbl-cost" hidden></div>
+  </details>
+</main>
+<footer>Hours are America/Phoenix local time. Source: SRP My Account. <span id="foot"></span></footer>
+<div id="tip" class="tip" role="status" hidden></div>
+<script src="/static/app.js"></script>
+</body>
+</html>

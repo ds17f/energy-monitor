@@ -1,0 +1,52 @@
+# Home deployment. The app joins the HomeLab Caddy network so Caddy can reach it
+# as `energy-monitor:8080`. Caddy must apply the LAN/WireGuard allowlist:
+# the app has no login.
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+    compress: "true"
+
+services:
+  app:
+    image: ${REGISTRY:-energy-monitor}/app:${IMAGE_TAG:-latest}
+    build: .
+    container_name: energy-monitor
+    restart: unless-stopped
+    logging: *default-logging
+    env_file: .env
+    environment:
+      - TZ=America/Phoenix
+      - DATA_DIR=/data
+      - EVENTS_FILE=/data/events.json
+      - UPDATE_AT=${UPDATE_AT:-07:00}
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - energy_monitor_data:/data
+      # Your SRP usage CSV for the first start. It is private: keep it out of git.
+      - ${SEED_DIR:-./seed}:/seed:ro
+    expose:
+      - "8080"
+    networks:
+      - web
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8080/api/health', timeout=4).status == 200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+volumes:
+  energy_monitor_data:
+
+networks:
+  web:
+    name: ${WEB_NETWORK:-caddy_network}
+    external: true

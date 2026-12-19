@@ -1,0 +1,11 @@
+# Add this site to the HomeLab Caddyfile. The app has no login,
+# so the allowlist is required.
+energy.example.com {
+	@allowed remote_ip 192.168.0.0/16 10.0.0.0/8 172.16.0.0/12
+	handle @allowed {
+		reverse_proxy energy-monitor:8080
+	}
+	handle {
+		respond "Forbidden" 403
+	}
+}

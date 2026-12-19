@@ -1,0 +1,100 @@
+:root {
+  color-scheme: light;
+  --page: #f9f9f9; --surface: #ffffff; --ink: #191919; --ink2: #666666;
+  --grid: #e7e7e7; --axis: #b9b9b9; --band-a: rgba(0,184,148,.10); --band-b: rgba(236,70,71,.08);
+  --s1: #257de0; --s2: #f47230; --s3: #00b894; --s4: #f2a600; --muted: #9c9c9c;
+  --tile: #f3f3f3; --focus: #257de0;
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) {
+    color-scheme: dark;
+    --page: #0b0b0b; --surface: #191919; --ink: #efefef; --ink2: #9c9c9c;
+    --grid: #303030; --axis: #4a4a4a; --band-a: rgba(0,168,136,.16); --band-b: rgba(235,98,99,.14);
+    --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05; --muted: #6c6c6c;
+    --tile: #222222; --focus: #338ced;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --page: #0b0b0b; --surface: #191919; --ink: #efefef; --ink2: #9c9c9c;
+  --grid: #303030; --axis: #4a4a4a; --band-a: rgba(0,168,136,.16); --band-b: rgba(235,98,99,.14);
+  --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05; --muted: #6c6c6c;
+  --tile: #222222; --focus: #338ced;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--ink);
+  font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+.top { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start;
+  max-width: 1100px; margin: 0 auto; padding: 16px 14px 4px; flex-wrap: wrap; }
+h1 { font-size: 1.35rem; margin: 0; }
+h2 { font-size: 1.05rem; margin: 0; }
+.status { margin: 2px 0 0; color: var(--ink2); font-size: .9rem; }
+.actions { display: flex; gap: 8px; }
+main, footer { max-width: 1100px; margin: 0 auto; padding: 0 14px; }
+footer { color: var(--ink2); font-size: .8rem; padding-bottom: 28px; }
+button, select { font: inherit; color: var(--ink); background: var(--surface);
+  border: 1px solid var(--axis); border-radius: 6px; padding: 6px 10px; min-height: 36px; }
+button { cursor: pointer; }
+button:disabled { opacity: .55; cursor: default; }
+button:focus-visible, select:focus-visible, summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin: 10px 0 14px; }
+.tile { background: var(--surface); border-radius: 10px; padding: 12px 14px; border: 1px solid var(--grid); }
+.tile .lab { color: var(--ink2); font-size: .8rem; }
+.tile .val { font-size: 1.9rem; font-weight: 650; line-height: 1.15; margin-top: 2px; font-variant-numeric: tabular-nums; }
+.tile .val small { font-size: .85rem; font-weight: 400; color: var(--ink2); }
+.tile .sub { color: var(--ink2); font-size: .8rem; margin-top: 2px; }
+.card { background: var(--surface); border: 1px solid var(--grid); border-radius: 10px;
+  padding: 14px; margin-bottom: 14px; }
+.card-head { display: flex; justify-content: space-between; gap: 10px; align-items: center; flex-wrap: wrap; }
+.controls { display: flex; gap: 8px; flex-wrap: wrap; }
+.controls label { font-size: .8rem; color: var(--ink2); display: flex; flex-direction: column; gap: 2px; }
+.sub, .note { color: var(--ink2); font-size: .85rem; margin: 6px 0; }
+.note { margin-top: 10px; }
+.seg { display: inline-flex; }
+.seg button { border-radius: 0; margin-left: -1px; padding: 6px 12px; }
+.seg button:first-child { border-radius: 6px 0 0 6px; margin-left: 0; }
+.seg button:last-child { border-radius: 0 6px 6px 0; }
+.seg button.on { background: var(--ink); color: var(--surface); border-color: var(--ink); }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: .85rem; margin: 8px 0 2px; }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.legend i { display: inline-block; width: 18px; height: 3px; border-radius: 2px; }
+.legend i.sq { height: 10px; width: 10px; border-radius: 2px; }
+.legend i.grad { width: 90px; height: 10px; border-radius: 2px; }
+.chart { position: relative; width: 100%; }
+.chart.scroll-x { overflow-x: auto; }
+.chart svg { display: block; overflow: visible; }
+.chart.scroll-x svg { overflow: hidden; }
+.chart text { fill: var(--ink2); font-size: 11px; font-family: inherit; }
+.chart text.ink { fill: var(--ink); }
+.chart .overlay { touch-action: pan-y; fill: transparent; }
+.empty { color: var(--ink2); padding: 28px 8px; text-align: center; }
+.cmp-table, .tbl { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: .85rem; font-variant-numeric: tabular-nums; }
+th, td { text-align: right; padding: 4px 8px; border-bottom: 1px solid var(--grid); white-space: nowrap; }
+th:first-child, td:first-child { text-align: left; }
+th { color: var(--ink2); font-weight: 500; }
+tr.sec td { color: var(--ink2); font-size: .75rem; padding-top: 10px; border-bottom: none; }
+.tbl { max-height: 320px; overflow: auto; margin-top: 8px; }
+.tbl-btn { margin-top: 8px; font-size: .8rem; min-height: 32px; }
+details.card > summary { cursor: pointer; list-style-position: inside; }
+details.card > summary h2 { display: inline; }
+.tip { position: fixed; z-index: 10; pointer-events: none; background: var(--surface); color: var(--ink);
+  border: 1px solid var(--axis); border-radius: 8px; padding: 6px 9px; font-size: .8rem;
+  box-shadow: 0 2px 10px rgba(0,0,0,.18); max-width: 260px; }
+.tip b { font-weight: 600; }
+.tip .row { display: flex; align-items: center; gap: 6px; justify-content: space-between; }
+.tip .sw { width: 9px; height: 9px; border-radius: 2px; display: inline-block; margin-right: 4px; }
+.st-ok::before { content: "\25CF  "; } .st-warn::before { content: "\25B2  "; } .st-bad::before { content: "\2715  "; }
+@media (max-width: 560px) {
+  .tile .val { font-size: 1.55rem; }
+  .tiles { grid-template-columns: repeat(2, 1fr); }
+  .card { padding: 10px; }
+}
+@media (forced-colors: active) { .chart svg * { forced-color-adjust: auto; } }
+select { max-width: 100%; min-width: 0; }
+.controls { width: 100%; }
+.controls label { flex: 1 1 110px; min-width: 0; }
+#sel-event { width: 100%; text-overflow: ellipsis; }
+.card { min-width: 0; overflow-x: hidden; }
+.cmp-table td:first-child, .cmp-table th:first-child { white-space: normal; }
+@media (min-width: 760px) { .controls { width: auto; } .controls label { flex: 0 1 auto; } #sel-event { width: 22em; } }
