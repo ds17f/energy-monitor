@@ -31,16 +31,6 @@ def _date(q, name, default=None):
         raise BadRequest(f"bad date in {name}: {v!r}")
 
 
-def _int(q, name, default, lo, hi):
-    try:
-        v = int(q.get(name, [default])[0])
-    except ValueError:
-        raise BadRequest(f"bad integer in {name}")
-    if not lo <= v <= hi:
-        raise BadRequest(f"{name} must be {lo}..{hi}")
-    return v
-
-
 def _daytype(q):
     v = q.get("daytype", ["all"])[0]
     if v not in queries.DAYTYPES:
@@ -130,11 +120,16 @@ def make_handler(cfg, scheduler_ref):
                 if path == "/api/events":
                     return self._json({"events": events})
                 if path == "/api/summary":
-                    return self._json(queries.summary(conn, events))
+                    return self._json(queries.summary(conn))
                 if path == "/api/monthly":
                     return self._json({"months": queries.monthly(conn)})
-                if path == "/api/costs":
-                    return self._json({"months": queries.cost_monthly(conn)})
+                if path == "/api/plans":
+                    return self._json(queries.plans_info(conn))
+                if path == "/api/plan-comparison":
+                    try:
+                        return self._json(queries.plan_comparison(conn, q.get("range", ["12m"])[0]))
+                    except ValueError as e:
+                        raise BadRequest(str(e))
                 if path == "/api/daily":
                     s, e = _date(q, "start"), _date(q, "end", end)
                     return self._json({"days": queries.daily(conn, s, e)})
@@ -146,20 +141,6 @@ def make_handler(cfg, scheduler_ref):
                     if (date.fromisoformat(e) - date.fromisoformat(s)).days > MAX_HOURLY_DAYS:
                         raise BadRequest(f"range over {MAX_HOURLY_DAYS} days")
                     return self._json(queries.hourly(conn, s, e))
-                if path == "/api/compare":
-                    days = _int(q, "days", 30, 1, 365)
-                    eid = q.get("event", [None])[0]
-                    if eid:
-                        match = [x for x in events if x["id"] == eid]
-                        if not match:
-                            raise BadRequest(f"unknown event: {eid}")
-                        d = match[0]["date"]
-                    else:
-                        d = _date(q, "date")
-                    res = queries.compare(conn, d, days, _daytype(q))
-                    res["event"] = next((x for x in events if x["date"] == d and
-                                         (not eid or x["id"] == eid)), None)
-                    return self._json(res)
                 return self._json({"error": "not found"}, 404)
             finally:
                 conn.close()

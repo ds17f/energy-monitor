@@ -3,8 +3,15 @@
 const NS = "http://www.w3.org/2000/svg";
 const $ = (s) => document.querySelector(s);
 const MON = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
-const S = { events: [], status: null, summary: null, cmp: null, daily: null, hourly: null,
-            monthly: null, costs: null, dailyRange: "90", heatRange: "90", yoyMode: "kwh" };
+const PLAN_IDS = ["E-23", "E-28", "E-16"];
+const S = { events: [], status: null, summary: null, daily: null, hourly: null, monthly: null,
+            plans: null, holidays: new Set(), plan: "E-23", prof: null, cmp: null,
+            dailyRange: "90", heatRange: "90", yoyMode: "kwh", profRange: "30", profDay: "all", costRange: "12m" };
+/* Plan colors follow the plan, in fixed palette order (slots 2 to 4). Blue is for usage. */
+const planColor = (p) => css("--s" + (PLAN_IDS.indexOf(p) + 2));
+const PERIOD_NAME = { super: "Super off-peak", on: "On-peak", off: "Off-peak", all: "All hours" };
+const bandVar = { super: "--band-super", on: "--band-on", off: "--band-off" };
+const bandSolid = { super: "--solid-super", on: "--solid-on", off: "--solid-off" };
 
 /* ---------- helpers ---------- */
 function svgEl(tag, attrs, parent, text) {
@@ -24,7 +31,7 @@ const hourLong = (h) => `${h % 12 || 12} ${h < 12 ? "a.m." : "p.m."}`;
 const hourShort = (h) => `${h % 12 || 12}${h < 12 ? "a" : "p"}`;
 const n1 = (v) => (v == null ? "n/a" : v.toFixed(1));
 const pct = (v) => (v == null ? "n/a" : `${(v * 100).toFixed(1)}%`);
-const money = (v) => (v == null ? "n/a" : `$${v.toFixed(2)}`);
+const money = (v) => (v == null ? "n/a" : `$${v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
 const sgn = (v, d = 0) => (v == null ? "n/a" : `${v < 0 ? "\u2212" : "+"}${Math.abs(v).toFixed(d)}`);
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 async function api(path, opts) {
@@ -55,7 +62,18 @@ function yAxis(svg, y, ticks, left, right, fmt, unit) {
 }
 function legend(id, items) {
   $(id).innerHTML = items.map((i) =>
-    `<span><i class="${i.cls || ""}" style="background:${i.color};${i.dash ? "background:none;border-top:2px dashed " + i.color + ";height:0" : ""}"></i>${esc(i.label)}</span>`).join("");
+    `<span><i class="${i.cls || ""}" style="background:${i.color};${i.dash ? "background:none;border-top:2px dashed " + i.color + ";height:0" : ""}${i.box ? "background:none;border:2px solid " + i.color + ";height:10px;width:16px;border-radius:2px" : ""}${i.style || ""}"></i>${esc(i.label)}</span>`).join("");
+}
+function hourRange(a, b) { return `${hourLong(a)} to ${hourLong(b % 24)}`; }
+const isWeekday = (day) => { const d = (dayNum(day) + 4) % 7; return d >= 1 && d <= 5 && !S.holidays.has(day); };
+const planInfo = (id) => S.plans && S.plans.plans.find((p) => p.id === id);
+/* Period of a clock hour on the selected plan. weekday=false covers weekends and holidays. */
+function periodOf(plan, weekday, hr) {
+  const info = planInfo(plan); if (!info || !info.periods.length) return "all";
+  const sup = info.periods[0], on = info.periods[1];
+  if (hr >= sup.start && hr < sup.end) return "super";
+  if (weekday && hr >= on.start && hr < on.end) return "on";
+  return "off";
 }
 const tip = $("#tip");
 function showTip(html, cx, cy) {
@@ -114,145 +132,117 @@ $("#btn-theme").addEventListener("click", () => {
   try { localStorage.setItem("theme", next); } catch (e) {}
   drawAll();
 });
-try { const t = localStorage.getItem("theme"); if (t) document.documentElement.dataset.theme = t; } catch (e) {}
+try { const t = new URLSearchParams(location.search).get("theme") || localStorage.getItem("theme"); if (t === "dark" || t === "light") document.documentElement.dataset.theme = t; } catch (e) {}
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => drawAll());
 
-/* ---------- tiles ---------- */
-function deltaText(a, b) { return a == null || b == null || !b ? null : (a - b) / b * 100; }
+/* ---------- plan selector, tiles, rate card ---------- */
+function planLabel(id) { const p = planInfo(id); return p ? `${id} ${p.name}` : id; }
+function fillPlanSelect() {
+  $("#sel-plan").innerHTML = PLAN_IDS.map((id) => `<option value="${id}">${esc(planLabel(id))}</option>`).join("");
+  $("#sel-plan").value = S.plan;
+}
 function renderTiles() {
   const box = $("#tiles"), s = S.summary;
   if (!s || !s.data_end) { box.innerHTML = ""; return; }
-  const cur = s.last7, ly = s.last7_last_year, ev = s.event;
+  const cur = s.last7, ly = s.last7_last_year, l30 = s.last30;
   const tiles = [];
   tiles.push({ lab: "Last 7 days, average", val: n1(cur.avg_kwh_per_day), unit: " kWh/day",
                sub: `${fmtDayShort(cur.start)} to ${fmtDay(cur.end)}` });
   const dLy = deltaText(cur.avg_kwh_per_day, ly.avg_kwh_per_day);
   tiles.push({ lab: "vs same days last year", val: sgn(dLy) + (dLy == null ? "" : "%"),
                sub: ly.days ? `${n1(ly.avg_kwh_per_day)} kWh/day then` : "No data for last year" });
-  if (ev) {
-    const b = ev.before30, dEv = deltaText(cur.avg_kwh_per_day, b.avg_kwh_per_day);
-    tiles.push({ lab: "vs 30 days before " + fmtDayShort(ev.event.date), val: sgn(dEv) + (dEv == null ? "" : "%"),
-                 sub: `${n1(b.avg_kwh_per_day)} kWh/day before: ${esc(ev.event.label)}` });
-    tiles.push({ lab: "In super off-peak, 8 a.m.-3 p.m.", val: pct(cur.super_offpeak_share),
-                 sub: `${pct(b.super_offpeak_share)} before the change` });
-    tiles.push({ lab: "In on-peak, 6-9 p.m. weekdays", val: pct(cur.onpeak_share),
-                 sub: `${pct(b.onpeak_share)} before the change` });
+  const info = planInfo(S.plan);
+  if (info && info.periods.length) {
+    const a = cur.shares[S.plan], b = l30 && l30.days ? l30.shares[S.plan] : null;
+    const sup = info.periods[0], on = info.periods[1];
+    const more = (k) => (b ? `${pct(b[k])} over the last ${l30.days} days` : "");
+    tiles.push({ lab: `In ${S.plan} super off-peak, ${hourRange(sup.start, sup.end).replace(" to ", "-")}`, val: pct(a.super_offpeak),
+                 sub: "Last 7 days. " + more("super_offpeak") });
+    tiles.push({ lab: `In ${S.plan} on-peak, ${hourRange(on.start, on.end).replace(" to ", "-")} weekdays`, val: pct(a.onpeak),
+                 sub: "Last 7 days. " + more("onpeak") });
   } else {
-    tiles.push({ lab: "In super off-peak, 8 a.m.-3 p.m.", val: pct(cur.super_offpeak_share), sub: "Last 7 days" });
-    tiles.push({ lab: "In on-peak, 6-9 p.m. weekdays", val: pct(cur.onpeak_share), sub: "Last 7 days" });
+    tiles.push({ lab: `${S.plan} ${info ? info.name : ""}`, val: "Flat", sub: "One price in every hour. Select E-28 or E-16 to see the peak and super off-peak shares." });
   }
   box.innerHTML = tiles.map((t) => `<div class="tile"><div class="lab">${esc(t.lab)}</div>
-    <div class="val">${esc(t.val)}<small>${esc(t.unit || "")}</small></div><div class="sub">${t.sub}</div></div>`).join("");
+    <div class="val">${esc(t.val)}<small>${esc(t.unit || "")}</small></div><div class="sub">${esc(t.sub)}</div></div>`).join("");
+}
+function deltaText(a, b) { return a == null || b == null || !b ? null : (a - b) / b * 100; }
+function renderRateCard() {
+  const info = planInfo(S.plan), box = $("#ratecard");
+  if (!info) { box.innerHTML = ""; return; }
+  const r = info.rates_cents, c = (v) => (v == null ? "" : v.toFixed(2));
+  const rows = info.periods.length ? info.periods : [{ key: "all", label: "All hours", days: "every day" }];
+  const hrs = (p) => (p.start == null ? (p.key === "all" ? "all hours" : "all other hours") : hourRange(p.start, p.end));
+  const body = rows.map((p) => `<tr><td><i class="sw" style="background:${p.key === "all" ? "var(--axis)" : css(bandSolid[p.key])}"></i>${esc(p.label)}</td><td>${esc(hrs(p))}</td><td>${esc(p.days)}</td>` +
+    ["winter", "summer", "summer_peak"].map((sn) => `<td>${c(r[sn][p.key])}</td>`).join("") + "</tr>").join("");
+  const dem = info.demand_per_kw ? `<tr class="dem"><td colspan="3">Demand charge, $ per kW each month</td>` +
+    ["winter", "summer", "summer_peak"].map((sn) => `<td>$${info.demand_per_kw[sn].toFixed(2)}</td>`).join("") + "</tr>" : "";
+  box.innerHTML = `<div class="card-head"><h2>${esc(planLabel(S.plan))}: rate card</h2></div>
+    <div class="tbl-wrap"><table><thead><tr><th>Period</th><th>Hours</th><th>Days</th><th>Winter<br><small>Nov-Apr</small></th><th>Summer<br><small>May, Jun, Sep, Oct</small></th><th>Summer peak<br><small>Jul, Aug</small></th></tr></thead>
+    <tbody>${body}${dem}</tbody></table></div>
+    <p class="note">Energy rates in cents per kWh. They exclude taxes, fees and the monthly service charge.${info.demand_per_kw ? " The demand charge is the monthly average of the highest on-peak hour of each weekday (kW), times the rate." : ""}${info.periods.length ? "" : " Flat rate: no peak or off-peak periods."}</p>`;
 }
 
-/* ---------- 1. before/after profile ---------- */
-function eventTag(e) { return e.placeholder ? " (planned)" : ""; }
-const PICK = "__date";
-function fillEventSelect() {
-  const sel = $("#sel-event"), keep = sel.value;
-  sel.innerHTML = S.events.map((e) => `<option value="${esc(e.id)}">${esc(fmtDay(e.date) + " - " + e.label + eventTag(e))}</option>`).join("") +
-    `<option value="${PICK}">Pick a date</option>`;
-  if (keep && (keep === PICK || S.events.some((e) => e.id === keep))) sel.value = keep;
-  else {
-    const end = S.status && S.status.data_through;
-    const past = S.events.filter((e) => !end || e.date <= end);
-    sel.value = (past.length ? past[past.length - 1] : S.events[0] || { id: PICK }).id;
-  }
-  const inp = $("#in-date");
-  if (!inp.value) {
-    const end = S.status && S.status.data_through;
-    const d = end ? new Date(end + "T00:00:00Z") : new Date();
-    d.setUTCDate(d.getUTCDate() - 30);
-    inp.value = d.toISOString().slice(0, 10);
-  }
-  $("#lbl-date").hidden = sel.value !== PICK;
-}
-async function loadCompare() {
-  const id = $("#sel-event").value;
-  $("#lbl-date").hidden = id !== PICK;
-  const tail = `&days=${$("#sel-days").value}&daytype=${$("#sel-daytype").value}`;
-  if (id === PICK) {
-    const d = $("#in-date").value;
-    S.cmp = d ? await api(`/api/compare?date=${encodeURIComponent(d)}${tail}`) : null;
-    return;
-  }
-  if (!id) { S.cmp = null; return; }
-  S.cmp = await api(`/api/compare?event=${encodeURIComponent(id)}${tail}`);
+/* ---------- 1. average load by hour, with plan bands ---------- */
+const PROF_LABEL = { 7: "last 7 days", 30: "last 30 days", 90: "last 90 days", 365: "last year" };
+const DAY_LABEL = { all: "all days", weekday: "weekdays", weekend: "weekends" };
+async function loadProfile() {
+  if (!S.status || !S.status.data_through) { S.prof = null; return; }
+  const end = S.status.data_through;
+  S.prof = await api(`/api/profile?start=${addDays(end, -(+S.profRange - 1))}&end=${end}&daytype=${S.profDay}`);
 }
 function drawProfile() {
-  const c = $("#c-profile"), d = S.cmp;
-  if (!d) { emptyMsg(c, "Pick a date to compare."); return; }
-  const B = d.before, A = d.after, cB = css("--s1"), cA = css("--s2");
-  const win = (w) => w.days ? `${fmtDayShort(w.start)} to ${fmtDay(w.end)} (${w.days} d)` : "no data";
-  $("#profile-sub").textContent = `${d.event ? d.event.label : "Change"} on ${fmtDay(d.event_date)}` +
-    (d.event && d.event.placeholder ? " (planned date, not yet real)" : "") + ". Usage is kWh in each hour, averaged over the days.";
-  legend("#profile-legend", [{ color: cB, label: "Before: " + win(B) }, { color: cA, label: "After: " + win(A) }]);
-  if (!B.days && !A.days) { emptyMsg(c, "No data in these windows yet."); }
+  const c = $("#c-profile"), P = S.prof;
+  if (!P || !P.days) { $("#profile-legend").innerHTML = ""; $("#profile-sub").textContent = ""; emptyMsg(c, "No data in this range."); return; }
+  const info = planInfo(S.plan), hasBands = info && info.periods.length;
+  const wk = S.profDay !== "weekend";   // on weekends there is no on-peak period
+  $("#profile-sub").textContent = `Average kWh used in each hour of the day. ${DAY_LABEL[S.profDay][0].toUpperCase() + DAY_LABEL[S.profDay].slice(1)}, ${PROF_LABEL[S.profRange]} (${P.days} days).`;
+  const per = (hr) => (hasBands ? periodOf(S.plan, wk, hr) : "all");
+  const present = hasBands ? ["super", "on", "off"].filter((k) => k !== "on" || S.profDay !== "weekend") : [];
+  const onLabel = S.profDay === "all" ? "On-peak (weekdays)" : "On-peak";
+  const nameOf = (k) => (k === "on" ? onLabel : PERIOD_NAME[k]);
+  legend("#profile-legend", [{ color: css("--s1"), cls: "sq", label: "Average kWh in the hour" }]
+    .concat(present.map((k) => ({ color: css(bandSolid[k]), cls: "sq", label: nameOf(k) }))));
+  $("#profile-note").textContent = hasBands ? "" : `${S.plan} is a flat rate: the price is the same in every hour, so there are no bands.`;
   const { svg, w, h } = mkSvg(c, 300);
   const m = { l: 40, r: 10, t: 26, b: 28 }, pw = w - m.l - m.r, ph = h - m.t - m.b;
-  const all = [...B.avg_kwh_by_hour, ...A.avg_kwh_by_hour].filter((v) => v != null);
-  const nt = niceTicks(Math.max(0.5, ...all));
-  const x = (hr) => m.l + (hr + 0.5) / 24 * pw, y = (v) => m.t + ph - v / nt.max * ph;
-  const bandX = (hr) => m.l + hr / 24 * pw;
-  svgEl("rect", { x: bandX(8), y: m.t, width: bandX(15) - bandX(8), height: ph, fill: css("--band-a") }, svg);
-  svgEl("rect", { x: bandX(18), y: m.t, width: bandX(21) - bandX(18), height: ph, fill: css("--band-b") }, svg);
-  svgEl("text", { x: bandX(8) + 4, y: m.t + 12 }, svg, "Super off-peak");
-  svgEl("text", { x: bandX(18) + 4, y: m.t + 12 }, svg, "On-peak");
-  yAxis(svg, y, nt.ticks, m.l, w - m.r, (t) => t, null);
+  const v = P.avg_kwh, nt = niceTicks(Math.max(0.5, ...v.filter((q) => q != null)));
+  const bw = pw / 24, bx = (hr) => m.l + hr * bw, y = (q) => m.t + ph - q / nt.max * ph;
+  // bands: runs of equal period
+  const bandLabels = [];
+  if (hasBands) {
+    let a = 0;
+    for (let hr = 1; hr <= 24; hr++) {
+      if (hr < 24 && per(hr) === per(a)) continue;
+      const k = per(a);
+      svgEl("rect", { x: bx(a), y: m.t, width: bx(hr) - bx(a), height: ph, fill: css(bandVar[k]) }, svg);
+      const lab = nameOf(k), fit = (bx(hr) - bx(a)) > lab.length * 6.1 + 8;
+      if (fit) bandLabels.push([bx(a) + 5, lab]);
+      a = hr;
+    }
+  }
+  yAxis(svg, y, nt.ticks, m.l, w - m.r, (t) => t);
   svgEl("text", { x: m.l, y: 12 }, svg, "kWh per hour");
-  for (let hr = 0; hr < 24; hr += 3) svgEl("text", { x: bandX(hr), y: h - 8, "text-anchor": "middle" }, svg, hourShort(hr));
+  for (let hr = 0; hr < 24; hr += 3) svgEl("text", { x: bx(hr), y: h - 8, "text-anchor": "middle" }, svg, hourShort(hr));
+  v.forEach((q, hr) => { if (q == null) return;
+    const x0 = bx(hr) + 1, x1 = bx(hr + 1) - 1, top = y(q), r = Math.min(3, (x1 - x0) / 2, y(0) - top);
+    svgEl("path", { d: `M${x0},${y(0)}V${top + r}Q${x0},${top} ${x0 + r},${top}H${x1 - r}Q${x1},${top} ${x1},${top + r}V${y(0)}Z`, fill: css("--s1") }, svg); });
   svgEl("line", { x1: m.l, x2: w - m.r, y1: y(0), y2: y(0), stroke: css("--axis") }, svg);
-  const series = [[B, cB, "Before", true], [A, cA, "After", false]];
-  const labelY = [];
-  series.forEach(([win_, col, name, area]) => {
-    const v = win_.avg_kwh_by_hour; if (!win_.days) return;
-    let path = "", started = false;
-    v.forEach((val, i) => { if (val == null) { started = false; return; } path += `${started ? "L" : "M"}${x(i)},${y(val)}`; started = true; });
-    if (area) svgEl("path", { d: path + `L${x(23)},${y(0)}L${x(0)},${y(0)}Z`, fill: col, opacity: 0.14 }, svg);
-    svgEl("path", { d: path, fill: "none", stroke: col, "stroke-width": 2.25, "stroke-linejoin": "round" }, svg);
-    let pk = 0; v.forEach((val, i) => { if (val != null && val > v[pk]) pk = i; });
-    let ly = y(v[pk]) - 8;
-    if (labelY.some((q) => Math.abs(q - ly) < 12)) ly = y(v[pk]) + 16;
-    labelY.push(ly);
-    svgEl("text", { x: Math.min(Math.max(x(pk), m.l + 24), w - m.r - 24), y: ly, "text-anchor": "middle", class: "ink" }, svg, name);
-  });
-  const cross = svgEl("line", { y1: m.t, y2: y(0), stroke: css("--ink2"), "stroke-dasharray": "3 3", visibility: "hidden" }, svg);
-  const dots = series.map(([, col]) => svgEl("circle", { r: 4.5, fill: col, stroke: css("--surface"), "stroke-width": 2, visibility: "hidden" }, svg));
+  bandLabels.forEach(([lx, lab]) => svgEl("text", { x: lx, y: m.t + 12, class: "ink halo" }, svg, lab));
   const ov = svgEl("rect", { class: "overlay", x: m.l, y: m.t, width: pw, height: ph }, svg);
+  const mark = svgEl("rect", { fill: "none", stroke: css("--ink"), "stroke-width": 1.5, visibility: "hidden", "pointer-events": "none" }, svg);
   const move = (e) => {
-    const hr = Math.max(0, Math.min(23, Math.floor((e.offsetX - m.l) / pw * 24)));
-    cross.setAttribute("x1", x(hr)); cross.setAttribute("x2", x(hr)); cross.setAttribute("visibility", "visible");
-    series.forEach(([win_], i) => {
-      const val = win_.days ? win_.avg_kwh_by_hour[hr] : null;
-      if (val == null) dots[i].setAttribute("visibility", "hidden");
-      else { dots[i].setAttribute("cx", x(hr)); dots[i].setAttribute("cy", y(val)); dots[i].setAttribute("visibility", "visible"); }
-    });
-    const f = (win_) => (win_.days && win_.avg_kwh_by_hour[hr] != null ? win_.avg_kwh_by_hour[hr].toFixed(2) + " kWh" : "n/a");
-    showTip(`<b>${hourLong(hr)} to ${hourLong((hr + 1) % 24)}</b>` + tipRow(cB, "Before", f(B)) + tipRow(cA, "After", f(A)), e.clientX, e.clientY);
+    const hr = Math.max(0, Math.min(23, Math.floor((e.offsetX - m.l) / pw * 24))), q = v[hr];
+    mark.setAttribute("x", bx(hr)); mark.setAttribute("y", m.t); mark.setAttribute("width", bw); mark.setAttribute("height", ph); mark.setAttribute("visibility", "visible");
+    showTip(`<b>${hourRange(hr, hr + 1)}</b>` + tipRow(css("--s1"), "Average", q == null ? "n/a" : q.toFixed(2) + " kWh") +
+      `<div>${esc(hasBands ? S.plan + " " + nameOf(per(hr)).toLowerCase() : S.plan + " flat rate")}</div>`, e.clientX, e.clientY);
   };
   ov.addEventListener("pointermove", move); ov.addEventListener("pointerdown", move);
-  ov.addEventListener("pointerleave", () => { hideTip(); cross.setAttribute("visibility", "hidden"); dots.forEach((q) => q.setAttribute("visibility", "hidden")); });
-
-  // comparison table
-  const L = d.before_last_year, LA = d.after_last_year, P = (v) => (v == null ? "n/a" : v.toFixed(1) + "%");
-  const row = (name, f) => `<tr><td>${name}</td><td>${f(B)}</td><td>${f(A)}</td></tr>`;
-  const dd = d.delta_pct;
-  $("#profile-table").innerHTML = `<table><thead><tr><th></th><th>Before</th><th>After</th></tr></thead><tbody>
-    <tr class="sec"><td colspan="3">Usage</td></tr>
-    ${row("kWh per day", (w) => n1(w.avg_kwh_per_day))}
-    <tr><td>Change in kWh per day</td><td></td><td>${d.delta_kwh_per_day == null ? "n/a" : sgn(d.delta_kwh_per_day, 1) + " (" + sgn(dd, 1) + "%)"}</td></tr>
-    <tr><td>Same dates last year, kWh per day</td><td>${n1(L.avg_kwh_per_day)}</td><td>${n1(LA.avg_kwh_per_day)}</td></tr>
-    ${row("Share in super off-peak (8 a.m.-3 p.m.)", (w) => pct(w.super_offpeak_share))}
-    ${row("Share in on-peak (6-9 p.m. weekdays)", (w) => pct(w.onpeak_share))}
-    <tr class="sec"><td colspan="3">Cost, secondary: the same usage on each plan, $ per day (no taxes or fees)</td></tr>
-    ${row("On E-23 Basic", (w) => money(w.plan_cost_per_day["E-23"]))}
-    ${row("On E-28", (w) => money(w.plan_cost_per_day["E-28"]))}
-    ${row("Billed by SRP", (w) => money(w.actual_cost_per_day))}
-    </tbody></table>`;
-  const hdr = ["Hour", "Before kWh", "After kWh"], rows = [];
-  for (let i = 0; i < 24; i++) rows.push([hourLong(i), B.avg_kwh_by_hour[i] == null ? "" : B.avg_kwh_by_hour[i].toFixed(3), A.avg_kwh_by_hour[i] == null ? "" : A.avg_kwh_by_hour[i].toFixed(3)]);
-  setTable("profile", hdr, rows);
+  ov.addEventListener("pointerleave", () => { hideTip(); mark.setAttribute("visibility", "hidden"); });
+  setTable("profile", ["Hour", "Average kWh", S.plan + " period"], v.map((q, hr) => [hourRange(hr, hr + 1), q == null ? "" : q.toFixed(3), PERIOD_NAME[per(hr)]]));
 }
+
+function eventTag(e) { return e.placeholder ? " (planned)" : ""; }
 
 /* ---------- 2. daily ---------- */
 function rangeStart(r) {
@@ -353,6 +343,21 @@ function drawHeat() {
       svgEl("rect", { x: m.l + i * cell, y: m.t + hr * ch, width: cell + 0.4, height: ch + 0.4, fill: ramp(v / vmax), "shape-rendering": "crispEdges" }, svg);
     }
   }
+  const hinfo = planInfo(S.plan), hOver = hinfo && hinfo.periods.length;
+  if (hOver) {   // plan windows: dashed lines for super off-peak (every day), boxes for on-peak (weekdays)
+    const sup = hinfo.periods[0], on = hinfo.periods[1], x0 = m.l, x1 = m.l + nd * cell;
+    const both = (attrs, dash) => { svgEl("line", Object.assign({ stroke: css("--surface"), "stroke-width": 4, opacity: .85 }, attrs), svg);
+      svgEl("line", Object.assign({ stroke: css("--ink"), "stroke-width": 1.5, "stroke-dasharray": dash }, attrs), svg); };
+    [sup.start, sup.end].forEach((hr) => both({ x1: x0, x2: x1, y1: m.t + hr * ch, y2: m.t + hr * ch }, "5 3"));
+    for (let i = 0; i < nd;) {
+      if (!isWeekday(addDays(start, i))) { i++; continue; }
+      let j = i; while (j + 1 < nd && isWeekday(addDays(start, j + 1))) j++;
+      const rx = m.l + i * cell, rw = (j - i + 1) * cell, ry = m.t + on.start * ch, rh = (on.end - on.start) * ch;
+      svgEl("rect", { x: rx, y: ry, width: rw, height: rh, fill: "none", stroke: css("--surface"), "stroke-width": 4, opacity: .85 }, svg);
+      svgEl("rect", { x: rx, y: ry, width: rw, height: rh, fill: "none", stroke: css("--ink"), "stroke-width": 1.5 }, svg);
+      i = j + 1;
+    }
+  }
   S.events.forEach((e, i) => { if (e.date < start || e.date > end) return;
     const px = m.l + (dayNum(e.date) - dayNum(start)) * cell;
     svgEl("line", { x1: px, x2: px, y1: m.t - 6, y2: m.t + 24 * ch, stroke: css("--ink"), "stroke-width": 1.5, "stroke-dasharray": e.placeholder ? "2 3" : "5 3" }, svg);
@@ -369,7 +374,10 @@ function drawHeat() {
   ov.addEventListener("pointermove", move); ov.addEventListener("pointerdown", move);
   ov.addEventListener("pointerleave", () => { hideTip(); mark.setAttribute("visibility", "hidden"); });
   const stops = [0, .25, .5, .75, 1].map((t) => ramp(t)).join(",");
-  $("#heat-legend").innerHTML = `<span>0 kWh<i class="grad" style="background:linear-gradient(90deg,${stops})"></i>${vmax.toFixed(1)}+ kWh in one hour</span>` + (S.events.length ? `<span><i style="background:none;border-top:2px dashed ${css("--ink")};height:0"></i>Change</span>` : "");
+  $("#heat-legend").innerHTML = `<span>0 kWh<i class="grad" style="background:linear-gradient(90deg,${stops})"></i>${vmax.toFixed(1)}+ kWh in one hour</span>` +
+    (hOver ? `<span><i style="background:none;border-top:2px dashed ${css("--ink")};height:0"></i>${S.plan} super off-peak edges</span><span><i style="background:none;border:2px solid ${css("--ink")};width:16px;height:10px;border-radius:2px"></i>${S.plan} on-peak (weekdays only)</span>` : "") +
+    (S.events.length ? `<span><i style="background:none;border-top:2px dashed ${css("--ink")};height:0"></i>Change</span>` : "");
+  $("#heat-sub").textContent = hOver ? `Each cell is one hour. Dark cells use more kWh. Dashed lines mark the ${S.plan} super off-peak window. Boxes mark the on-peak window on weekdays that are not SRP holidays.` : `Each cell is one hour. Dark cells use more kWh. ${S.plan} is a flat rate, so there are no plan windows.`;
   // table: hours in rows by day
   const days = []; for (let i = nd - 1; i >= 0; i--) days.push(addDays(start, i));
   setTable("heat", ["Day", ...Array.from({ length: 24 }, (_, k) => hourShort(k))],
@@ -419,44 +427,119 @@ function drawYoy() {
     const r = M.find((q) => q.month === `${yr}-${String(i + 1).padStart(2, "0")}`); return r ? (S.yoyMode === "kwh" ? Math.round(r.kwh) : r.kwh_per_day.toFixed(1)) : ""; })]));
 }
 
-/* ---------- 5. cost ---------- */
-async function loadCosts() { S.costs = (await api("/api/costs")).months; }
+/* ---------- 5. plan cost comparison ---------- */
+async function loadCosts() { S.cmp = await api("/api/plan-comparison?range=" + encodeURIComponent(S.costRange)); }
+function fillCostRanges() {
+  const st = S.status; if (!st || !st.first_day) return;
+  const ey = +st.data_through.slice(0, 4), years = [];
+  for (let y = +st.first_day.slice(0, 4); y <= ey; y++) if (st.first_day <= `${y}-01-01` && st.data_through >= `${y}-12-31`) years.push(y);
+  const items = [["12m", "12 months"], ["3m", "3 months"], ["ytd", "Year to date"], ...years.map((y) => [String(y), String(y)]), ["all", "All"]];
+  if (!items.some((i) => i[0] === S.costRange)) S.costRange = "12m";
+  $("#seg-cost").innerHTML = items.map(([k, t]) => `<button type="button" data-r="${k}" class="${k === S.costRange ? "on" : ""}">${esc(t)}</button>`).join("");
+}
+const monthLab = (mo) => `${MON[+mo.slice(5) - 1]} ${mo.slice(2, 4)}`;
+const monthLong = (mo) => `${MON[+mo.slice(5) - 1]} ${mo.slice(0, 4)}`;
+function spread(ys, gap, lo, hi) {   // push label positions apart
+  const idx = ys.map((y, i) => i).sort((a, b) => ys[a] - ys[b]), out = ys.slice();
+  for (let k = 1; k < idx.length; k++) if (out[idx[k]] - out[idx[k - 1]] < gap) out[idx[k]] = out[idx[k - 1]] + gap;
+  const over = out[idx[idx.length - 1]] - hi; if (over > 0) idx.forEach((i) => { out[i] -= over; });
+  return out.map((y) => Math.max(lo, y));
+}
 function drawCost() {
-  const c = $("#c-cost"), C = S.costs;
-  const ser = [["actual_cost", "Billed by SRP", css("--ink"), false], ["E-23", "Same usage on E-23", css("--s2"), false], ["E-28", "Same usage on E-28", css("--s3"), false]];
-  legend("#cost-legend", ser.map((s) => ({ color: s[2], label: s[1] })));
-  if (!C || !C.length) { emptyMsg(c, "No data."); return; }
-  const { svg, w, h } = mkSvg(c, 280);
-  const m = { l: 44, r: 12, t: 14, b: 28 }, pw = w - m.l - m.r, ph = h - m.t - m.b;
-  const nt = niceTicks(Math.max(...C.map((r) => Math.max(r["E-23"], r["E-28"], r.actual_cost || 0))));
+  const c = $("#c-cost"), d = S.cmp, tb = $("#cost-totals");
+  if (!d || !d.months.length) { tb.innerHTML = ""; $("#cost-legend").innerHTML = ""; $("#cost-range").textContent = ""; emptyMsg(c, "No data."); $("#c-costdiff").innerHTML = ""; return; }
+  const C = d.months, T = d.totals, partial = C.filter((r) => r.days < r.days_in_month);
+  $("#cost-range").textContent = `${fmtDay(d.start)} to ${fmtDay(d.end)}: ${C.length} month${C.length === 1 ? "" : "s"}, ${Math.round(d.kwh).toLocaleString()} kWh.` +
+    (partial.length ? ` Partial months (${partial.map((r) => monthLab(r.month) + ", " + r.days + " days").join("; ")}) show open dots.` : "");
+  tb.innerHTML = `<table><thead><tr><th>Plan</th><th>Total</th><th>vs cheapest</th><th>vs E-23</th></tr></thead><tbody>` +
+    PLAN_IDS.map((p) => `<tr class="${p === S.plan ? "sel" : ""}"><td><i class="sw" style="background:${planColor(p)}"></i>${p}${p === S.plan ? " (selected)" : ""}${p === d.cheapest ? " \u2713 cheapest" : ""}</td>
+      <td>${money(T[p].total)}</td><td>${T[p].vs_cheapest ? "+" + money(T[p].vs_cheapest) : "-"}</td><td>${T[p].vs_e23 ? sgn(T[p].vs_e23, 2).replace(/([+\u2212])/, "$1$") : "-"}</td></tr>`).join("") +
+    (d.billed_total != null ? `<tr class="ref"><td><i class="sw ln"></i>SRP billed (reference)</td><td>${money(d.billed_total)}</td><td colspan="2">includes taxes and fees</td></tr>` : "") +
+    `</tbody></table>`;
+  $("#cost-e16").textContent = `E-16 total includes ${money(T["E-16"].demand_charge)} of demand charges.`;
+  const series = PLAN_IDS.map((p) => ({ k: p, label: p, col: planColor(p), get: (r) => r.cost[p], sel: p === S.plan }))
+    .concat([{ k: "billed", label: "Billed", col: css("--ink"), get: (r) => r.billed, ref: true }]);
+  legend("#cost-legend", series.map((s) => ({ color: s.col, label: s.ref ? "Billed by SRP (reference)" : s.label + (s.sel ? " (selected)" : ""), dash: s.ref })));
+  const { svg, w, h } = mkSvg(c, 300);
+  const m = { l: 48, r: 44, t: 14, b: 28 }, pw = w - m.l - m.r, ph = h - m.t - m.b;
+  const vals = C.flatMap((r) => series.map((s) => s.get(r))).filter((v) => v != null);
+  const nt = niceTicks(Math.max(...vals));
   const x = (i) => m.l + (C.length === 1 ? pw / 2 : i / (C.length - 1) * pw), y = (v) => m.t + ph - v / nt.max * ph;
   yAxis(svg, y, nt.ticks, m.l, w - m.r, (t) => "$" + t);
   const every = Math.ceil(C.length / Math.max(2, Math.floor(pw / 56)));
-  C.forEach((r, i) => { if (i % every === 0) svgEl("text", { x: x(i), y: h - 8, "text-anchor": "middle" }, svg, `${MON[+r.month.slice(5) - 1]} ${r.month.slice(2, 4)}`); });
-  ser.forEach(([k, , col]) => { let p = "", on = false;
-    C.forEach((r, i) => { if (r[k] == null) { on = false; return; } p += `${on ? "L" : "M"}${x(i)},${y(r[k])}`; on = true; });
-    svgEl("path", { d: p, fill: "none", stroke: col, "stroke-width": k === "actual_cost" ? 2.5 : 2, "stroke-dasharray": k === "actual_cost" ? "" : "6 3", "stroke-linejoin": "round" }, svg); });
+  C.forEach((r, i) => { if (i % every === 0) svgEl("text", { x: x(i), y: h - 8, "text-anchor": "middle" }, svg, monthLab(r.month)); });
+  const ord = series.slice().sort((a, b) => (a.sel ? 1 : 0) - (b.sel ? 1 : 0));   // selected on top
+  ord.forEach((s) => { let p = "", on = false;
+    C.forEach((r, i) => { const v = s.get(r); if (v == null) { on = false; return; } p += `${on ? "L" : "M"}${x(i).toFixed(1)},${y(v).toFixed(1)}`; on = true; });
+    svgEl("path", { d: p, fill: "none", stroke: s.col, "stroke-width": s.sel ? 3.25 : 1.75, opacity: s.sel || s.ref ? 1 : 0.85, "stroke-dasharray": s.ref ? "5 4" : "", "stroke-linejoin": "round" }, svg);
+    if (C.length <= 16) C.forEach((r, i) => { const v = s.get(r); if (v == null) return; const part = r.days < r.days_in_month;
+      svgEl("circle", { cx: x(i), cy: y(v), r: s.sel ? 4 : 3, fill: part ? css("--surface") : s.col, stroke: part ? s.col : css("--surface"), "stroke-width": part ? 2 : 1.5 }, svg); });
+  });
+  const last = C[C.length - 1], ly = spread(series.map((s) => y(s.get(last) ?? 0) + 4), 13, m.t + 8, m.t + ph);
+  series.forEach((s, i) => { if (s.get(last) != null) svgEl("text", { x: w - m.r + 6, y: ly[i], class: "ink", "font-weight": s.sel ? 700 : 400 }, svg, s.label); });
   const ov = svgEl("rect", { class: "overlay", x: m.l, y: m.t, width: pw, height: ph }, svg);
   const cross = svgEl("line", { y1: m.t, y2: y(0), stroke: css("--ink2"), "stroke-dasharray": "3 3", visibility: "hidden" }, svg);
   const move = (e) => {
     const i = Math.max(0, Math.min(C.length - 1, Math.round((e.offsetX - m.l) / pw * (C.length - 1)))), r = C[i];
     cross.setAttribute("x1", x(i)); cross.setAttribute("x2", x(i)); cross.setAttribute("visibility", "visible");
-    showTip(`<b>${MON[+r.month.slice(5) - 1]} ${r.month.slice(0, 4)}</b><div>${Math.round(r.kwh)} kWh, ${r.days} days</div>` + ser.map((s) => tipRow(s[2], s[1], money(r[s[0]]))).join(""), e.clientX, e.clientY);
+    showTip(`<b>${monthLong(r.month)}</b><div>${Math.round(r.kwh)} kWh, ${r.days} of ${r.days_in_month} days</div>` +
+      series.map((s) => tipRow(s.col, s.ref ? "Billed" : s.label, money(s.get(r)))).join("") +
+      (r.demand_kw != null ? `<div>E-16 demand ${r.demand_kw.toFixed(1)} kW = ${money(r.demand_charge)}</div>` : ""), e.clientX, e.clientY);
   };
   ov.addEventListener("pointermove", move); ov.addEventListener("pointerdown", move);
   ov.addEventListener("pointerleave", () => { hideTip(); cross.setAttribute("visibility", "hidden"); });
-  setTable("cost", ["Month", "kWh", "Billed", "E-23", "E-28"], C.slice().reverse().map((r) => [r.month, Math.round(r.kwh), money(r.actual_cost), money(r["E-23"]), money(r["E-28"])]));
+  drawCostDiff();
+  setTable("cost", ["Month", "kWh", "E-23", "E-28", "E-16", "E-16 demand kW", "Billed"],
+    C.slice().reverse().map((r) => [r.month, Math.round(r.kwh), money(r.cost["E-23"]), money(r.cost["E-28"]), money(r.cost["E-16"]), r.demand_kw == null ? "" : r.demand_kw.toFixed(2), money(r.billed)]));
+}
+/* Monthly difference from E-23: the lines above are close together, so show the gap itself. */
+function drawCostDiff() {
+  const c = $("#c-costdiff"), C = S.cmp.months, ps = ["E-28", "E-16"];
+  legend("#costdiff-legend", ps.map((p) => ({ color: planColor(p), cls: "sq", label: p })));
+  const { svg, w, h } = mkSvg(c, 200);
+  const m = { l: 48, r: 44, t: 10, b: 28 }, pw = w - m.l - m.r, ph = h - m.t - m.b;
+  const df = (r, p) => r.cost[p] - r.cost["E-23"];
+  const all = C.flatMap((r) => ps.map((p) => df(r, p))), hi = Math.max(0, ...all), lo = Math.min(0, ...all);
+  const nt = niceTicks(Math.max(hi, -lo, 1), 3), top = hi > 0 ? nt.max : 0, bot = lo < 0 ? -nt.max : 0;
+  const y = (v) => m.t + (top - v) / ((top - bot) || 1) * ph;
+  nt.ticks.flatMap((t) => (t === 0 ? [0] : [t, -t])).filter((t) => t <= top && t >= bot).forEach((t) => {
+    svgEl("line", { x1: m.l, x2: w - m.r, y1: y(t), y2: y(t), stroke: css("--grid") }, svg);
+    svgEl("text", { x: m.l - 6, y: y(t) + 4, "text-anchor": "end" }, svg, (t < 0 ? "\u2212$" : "$") + Math.abs(t)); });
+  const slot = pw / C.length, bw = Math.max(2, Math.min(18, slot / 2 - 1.5));
+  C.forEach((r, i) => { const cx = m.l + (i + 0.5) * slot;
+    ps.forEach((p, k) => { const v = df(r, p), x0 = cx + (k ? 1 : -bw - 1), a = y(Math.max(v, 0)), b = y(Math.min(v, 0));
+      svgEl("rect", { x: x0, y: a, width: bw, height: Math.max(1, b - a), fill: planColor(p), rx: Math.min(2, bw / 2) }, svg); }); });
+  svgEl("line", { x1: m.l, x2: w - m.r, y1: y(0), y2: y(0), stroke: css("--axis") }, svg);
+  const every = Math.ceil(C.length / Math.max(2, Math.floor(pw / 56)));
+  C.forEach((r, i) => { if (i % every === 0) svgEl("text", { x: m.l + (i + 0.5) * slot, y: h - 8, "text-anchor": "middle" }, svg, monthLab(r.month)); });
+  const ov = svgEl("rect", { class: "overlay", x: m.l, y: m.t, width: pw, height: ph }, svg);
+  const move = (e) => { const i = Math.max(0, Math.min(C.length - 1, Math.floor((e.offsetX - m.l) / slot))), r = C[i];
+    showTip(`<b>${monthLong(r.month)}</b><div>vs E-23 (${money(r.cost["E-23"])})</div>` + ps.map((p) => tipRow(planColor(p), p, sgn(df(r, p), 2).replace(/([+\u2212])/, "$1$"))).join(""), e.clientX, e.clientY); };
+  ov.addEventListener("pointermove", move); ov.addEventListener("pointerdown", move);
+  ov.addEventListener("pointerleave", hideTip);
 }
 
 /* ---------- wiring ---------- */
-function drawAll() { renderTiles(); drawProfile(); drawDaily(); drawHeat(); drawYoy(); drawCost(); }
+function drawAll() { renderTiles(); renderRateCard(); drawDaily(); drawProfile(); drawHeat(); drawCost(); drawYoy(); }
+function setPlan(id, save) {
+  if (!PLAN_IDS.includes(id)) return;
+  S.plan = id; $("#sel-plan").value = id;
+  if (save) { try { localStorage.setItem("plan", id); } catch (e) {}
+    const u = new URL(location.href); u.searchParams.set("plan", id); history.replaceState(null, "", u); }
+}
+function initPlan() {
+  const q = new URLSearchParams(location.search).get("plan");
+  let saved = null; try { saved = localStorage.getItem("plan"); } catch (e) {}
+  S.plan = PLAN_IDS.includes(q) ? q : PLAN_IDS.includes(saved) ? saved : "E-23";
+}
 async function loadAll(refreshStatus) {
   try {
     if (!refreshStatus || !S.status) await loadStatus();
+    if (!S.plans) { const p = await api("/api/plans"); S.plans = p; S.holidays = new Set(p.holidays); fillPlanSelect(); }
     const [ev, sum] = await Promise.all([api("/api/events"), api("/api/summary")]);
     S.events = ev.events; S.summary = sum;
-    fillEventSelect();
-    await Promise.all([loadCompare(), loadDaily(), loadHourly(), loadMonthly(), loadCosts()]);
+    fillCostRanges();
+    await Promise.all([loadProfile(), loadDaily(), loadHourly(), loadMonthly(), loadCosts()]);
     $("#foot").textContent = S.events.some((e) => e.placeholder) ? "Events marked planned use placeholder dates. Edit events.json." : "";
     drawAll();
   } catch (e) { $("#status").textContent = "Error: " + e.message; console.error(e); }
@@ -471,10 +554,14 @@ function seg(id, key, loader, drawer) {
 seg("#seg-daily", "dailyRange", loadDaily, drawDaily);
 seg("#seg-heat", "heatRange", loadHourly, drawHeat);
 seg("#seg-yoy", "yoyMode", null, drawYoy);
-["#sel-event", "#sel-days", "#sel-daytype", "#in-date"].forEach((id) => $(id).addEventListener("change", async () => { await loadCompare(); drawProfile(); }));
+seg("#seg-prof", "profRange", loadProfile, drawProfile);
+seg("#seg-profday", "profDay", loadProfile, drawProfile);
+seg("#seg-cost", "costRange", loadCosts, drawCost);
+$("#sel-plan").addEventListener("change", (e) => { setPlan(e.target.value, true); drawAll(); });
 document.querySelectorAll(".tbl-btn").forEach((b) => b.addEventListener("click", () => {
   const t = $("#tbl-" + b.dataset.for); t.hidden = !t.hidden;
   b.textContent = t.hidden ? "Show data table" : "Hide data table";
 }));
-let rz; new ResizeObserver(() => { clearTimeout(rz); rz = setTimeout(() => { if (S.status) drawAll(); }, 150); }).observe(document.body);
+let rz; new ResizeObserver(() => { clearTimeout(rz); rz = setTimeout(() => { if (S.status && S.plans) drawAll(); }, 150); }).observe(document.body);
+initPlan(); if (new URLSearchParams(location.search).get("plan")) setPlan(S.plan, true);
 loadAll();

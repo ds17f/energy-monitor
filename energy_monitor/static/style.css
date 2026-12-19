@@ -1,7 +1,8 @@
 :root {
   color-scheme: light;
   --page: #f9f9f9; --surface: #ffffff; --ink: #191919; --ink2: #666666;
-  --grid: #e7e7e7; --axis: #b9b9b9; --band-a: rgba(0,184,148,.10); --band-b: rgba(236,70,71,.08);
+  --grid: #e7e7e7; --axis: #b9b9b9; --band-super: rgba(0,184,148,.16); --band-on: rgba(236,70,71,.14); --band-off: rgba(128,128,128,.10);
+  --solid-super: #00b894; --solid-on: #ec4647; --solid-off: #9c9c9c;
   --s1: #257de0; --s2: #f47230; --s3: #00b894; --s4: #f2a600; --muted: #9c9c9c;
   --tile: #f3f3f3; --focus: #257de0;
 }
@@ -9,7 +10,8 @@
   :root:where(:not([data-theme="light"])) {
     color-scheme: dark;
     --page: #0b0b0b; --surface: #191919; --ink: #efefef; --ink2: #9c9c9c;
-    --grid: #303030; --axis: #4a4a4a; --band-a: rgba(0,168,136,.16); --band-b: rgba(235,98,99,.14);
+    --grid: #303030; --axis: #4a4a4a; --band-super: rgba(0,168,136,.26); --band-on: rgba(235,98,99,.24); --band-off: rgba(180,180,180,.12);
+    --solid-super: #00a888; --solid-on: #eb6263; --solid-off: #6c6c6c;
     --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05; --muted: #6c6c6c;
     --tile: #222222; --focus: #338ced;
   }
@@ -17,7 +19,8 @@
 :root[data-theme="dark"] {
   color-scheme: dark;
   --page: #0b0b0b; --surface: #191919; --ink: #efefef; --ink2: #9c9c9c;
-  --grid: #303030; --axis: #4a4a4a; --band-a: rgba(0,168,136,.16); --band-b: rgba(235,98,99,.14);
+  --grid: #303030; --axis: #4a4a4a; --band-super: rgba(0,168,136,.26); --band-on: rgba(235,98,99,.24); --band-off: rgba(180,180,180,.12);
+  --solid-super: #00a888; --solid-on: #eb6263; --solid-off: #6c6c6c;
   --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05; --muted: #6c6c6c;
   --tile: #222222; --focus: #338ced;
 }
@@ -98,3 +101,24 @@ select { max-width: 100%; min-width: 0; }
 .card { min-width: 0; overflow-x: hidden; }
 .cmp-table td:first-child, .cmp-table th:first-child { white-space: normal; }
 @media (min-width: 760px) { .controls { width: auto; } .controls label { flex: 0 1 auto; } #sel-event { width: 22em; } }
+
+h3 { font-size: .95rem; margin: 16px 0 0; font-weight: 600; }
+.plan-pick { display: inline-flex; align-items: center; gap: 6px; font-size: .85rem; color: var(--ink2); }
+.plan-pick select { max-width: 15em; }
+.actions { flex-wrap: wrap; align-items: center; }
+.controls { align-items: flex-end; width: auto; }
+.seg.wrap { flex-wrap: wrap; }
+.seg.wrap button { border-radius: 6px; margin: 0 4px 4px 0; }
+i.sw { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: baseline; }
+i.sw.ln { height: 0; border-top: 2px dashed var(--ink); border-radius: 0; background: none; vertical-align: middle; }
+tr.sel td { background: var(--tile); font-weight: 650; }
+tr.ref td { color: var(--ink2); }
+.tbl-wrap, .cmp-table { overflow-x: auto; }
+th small { font-weight: 400; }
+td:first-child { white-space: normal; }
+@media (max-width: 560px) { .plan-pick { width: 100%; } .plan-pick select { flex: 1; max-width: none; } th, td { padding: 4px 5px; } }
+.chart text.halo { paint-order: stroke; stroke: var(--surface); stroke-width: 3px; stroke-linejoin: round; }
+#ratecard th:nth-child(2), #ratecard th:nth-child(3), #ratecard tr:not(.dem) td:nth-child(2), #ratecard tr:not(.dem) td:nth-child(3) { text-align: left; }
+#ratecard td[colspan="3"] { text-align: left; }
+.plan-pick select { max-width: 21em; }
+#ratecard td:first-child { white-space: nowrap; }

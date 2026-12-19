@@ -120,100 +120,168 @@ def _groups(conn, start, end, daytype="all"):
     return [(r["m"], bool(r["wk"]), r["hr"], r["kwh"]) for r in rows]
 
 
-def _plan_costs(groups):
-    return {p: plans.cost(p, groups) for p in plans.RATES}
-
-
 def shares(groups) -> dict:
+    """Share of kWh in each plan's super off-peak and on-peak windows."""
     total = sum(g[3] for g in groups)
-    if total <= 0:
-        return {"super_offpeak": None, "onpeak": None}
-    sup = sum(k for m, wk, h, k in groups if h in plans.SUPER_HOURS)
-    on = sum(k for m, wk, h, k in groups if wk and h in plans.ONPEAK_HOURS)
-    return {"super_offpeak": sup / total, "onpeak": on / total}
+    out = {}
+    for p in plans.PLAN_IDS[1:]:
+        if total <= 0:
+            out[p] = {"super_offpeak": None, "onpeak": None}
+            continue
+        sup = sum(k for m, wk, h, k in groups if plans.period(p, wk, h) == "super")
+        on = sum(k for m, wk, h, k in groups if plans.period(p, wk, h) == "on")
+        out[p] = {"super_offpeak": round(sup / total, 4), "onpeak": round(on / total, 4)}
+    return out
 
 
-def window_stats(conn, start: str, end: str, daytype: str = "all") -> dict:
-    """Everything the tiles and the before/after view need for one window."""
-    prof = profile(conn, start, end, daytype)
+def window_stats(conn, start: str, end: str) -> dict:
+    """Average kWh per day and plan-window shares for one window of days."""
     tot = conn.execute(
-        f"""SELECT SUM(kwh) kwh, SUM(cost) cost, COUNT(cost) nc, COUNT(*) n,
-                   COUNT(DISTINCT day) days
-            FROM full_readings WHERE day BETWEEN ? AND ?{_dt(daytype)}""",
+        "SELECT SUM(kwh) kwh, COUNT(DISTINCT day) days FROM full_readings WHERE day BETWEEN ? AND ?",
         (start, end),
     ).fetchone()
     days = tot["days"] or 0
     out = {"start": start, "end": end, "days": days, "avg_kwh_per_day": None,
-           "avg_kwh_by_hour": prof["avg_kwh"], "super_offpeak_share": None,
-           "onpeak_share": None, "actual_cost_per_day": None,
-           "plan_cost_per_day": {p: None for p in plans.RATES}}
-    if not days:
-        return out
-    g = _groups(conn, start, end, daytype)
-    sh = shares(g)
-    out.update(
-        avg_kwh_per_day=round(tot["kwh"] / days, 3),
-        super_offpeak_share=round(sh["super_offpeak"], 4),
-        onpeak_share=round(sh["onpeak"], 4),
-        actual_cost_per_day=round(tot["cost"] / days, 3) if tot["nc"] == tot["n"] else None,
-        plan_cost_per_day={p: round(c / days, 3) for p, c in _plan_costs(g).items()},
-    )
+           "shares": shares([]) if not days else None}
+    if days:
+        out["avg_kwh_per_day"] = round(tot["kwh"] / days, 3)
+        out["shares"] = shares(_groups(conn, start, end))
     return out
 
 
-def compare(conn, event_date: str, days: int = 30, daytype: str = "all") -> dict:
-    """Window before an event vs window from the event on, plus same dates last year."""
-    end = data_end(conn)
-    b_start, b_end = add_days(event_date, -days), add_days(event_date, -1)
-    a_start = event_date
-    a_end = add_days(event_date, days - 1)
-    if end and a_end > end:
-        a_end = end
-    after = window_stats(conn, a_start, a_end, daytype)
-    before = window_stats(conn, b_start, b_end, daytype)
-    res = {"event_date": event_date, "window_days": days, "daytype": daytype,
-           "before": before, "after": after,
-           "before_last_year": window_stats(conn, shift_year(b_start), shift_year(b_end), daytype),
-           "after_last_year": window_stats(conn, shift_year(a_start), shift_year(a_end), daytype)}
-    bk, ak = before["avg_kwh_per_day"], after["avg_kwh_per_day"]
-    res["delta_kwh_per_day"] = None if bk is None or ak is None else round(ak - bk, 3)
-    res["delta_pct"] = None if not bk or ak is None else round((ak - bk) / bk * 100, 2)
-    return res
-
-
-def summary(conn, events: list[dict]) -> dict:
-    """Header tiles: last 7 days vs last year and vs 30 days before the latest event."""
+def summary(conn) -> dict:
+    """Header tiles: last 7 days vs last year, plus plan-window shares for 7 and 30 days."""
     end = data_end(conn)
     if not end:
         return {"data_end": None}
     start = add_days(end, -6)
-    cur = window_stats(conn, start, end)
-    ly = window_stats(conn, shift_year(start), shift_year(end))
-    ev = None
-    for e in reversed(events):  # latest event on or before the end of the data
-        if e["date"] <= end:
-            ev = e
-            break
-    ev_out = None
-    if ev:
-        ev_out = {"event": ev,
-                  "before30": window_stats(conn, add_days(ev["date"], -30), add_days(ev["date"], -1))}
-    return {"data_end": end, "last7": cur, "last7_last_year": ly, "event": ev_out}
+    return {"data_end": end, "last7": window_stats(conn, start, end),
+            "last7_last_year": window_stats(conn, shift_year(start), shift_year(end)),
+            "last30": window_stats(conn, add_days(end, -29), end)}
 
 
-def cost_monthly(conn) -> list[dict]:
-    """Billed cost per month, plus the same usage priced on E-23 and E-28."""
+def plans_info(conn) -> dict:
+    """Plan definitions and SRP holidays (for the plan overlays)."""
+    row = conn.execute("SELECT MIN(day) a, MAX(day) b FROM readings").fetchone()
+    y0 = int(row["a"][:4]) if row["a"] else date.today().year
+    y1 = max(int(row["b"][:4]) if row["b"] else 0, date.today().year) + 1
+    hol = sorted(set().union(*(plans.holidays(y) for y in range(y0, y1 + 1))))
+    return {"plans": [plans.plan_info(p) for p in plans.PLAN_IDS], "holidays": hol}
+
+
+def _month_bounds(month: str):
+    y, m = int(month[:4]), int(month[5:])
+    return f"{month}-01", f"{month}-{calendar.monthrange(y, m)[1]:02d}"
+
+
+def demand_kw(conn, start: str, end: str) -> dict:
+    """E-16 demand for each calendar month: the mean, over weekdays that are not SRP
+    holidays, of the highest hourly kWh (= average kW over 60 minutes) in the on-peak
+    hours. Returns {month: (kw, number of days)}."""
+    years = range(int(start[:4]), int(end[:4]) + 1)
+    hol = sorted(set().union(*(plans.holidays(y) for y in years)))
+    on = plans.ONPEAK["E-16"]
     rows = conn.execute(
-        """SELECT substr(day, 1, 7) month, MIN(day) d0, MAX(day) d1 FROM full_readings
-           GROUP BY month ORDER BY month"""
+        f"""SELECT substr(day, 1, 7) month, AVG(mx) kw, COUNT(*) n FROM (
+              SELECT day, MAX(kwh) mx FROM full_readings
+              WHERE day BETWEEN ? AND ? AND hr >= ? AND hr < ?
+                AND strftime('%w', day) BETWEEN '1' AND '5'
+                AND day NOT IN ({",".join("?" * len(hol))})
+              GROUP BY day)
+            GROUP BY month""",
+        (start, end, on.start, on.stop, *hol),
     ).fetchall()
-    out = []
-    mo = {m["month"]: m for m in monthly(conn)}
+    return {r["month"]: (r["kw"], r["n"]) for r in rows}
+
+
+def _month_groups(conn, start: str, end: str) -> dict:
+    """{month: [(month number, weekday-not-holiday, hour, kwh)]} for plan pricing."""
+    years = range(int(start[:4]), int(end[:4]) + 1)
+    hol = sorted(set().union(*(plans.holidays(y) for y in years)))
+    rows = conn.execute(
+        f"""SELECT substr(day, 1, 7) month,
+                   CASE WHEN day IN ({",".join("?" * len(hol))}) THEN 0
+                        WHEN strftime('%w', day) IN ('0', '6') THEN 0 ELSE 1 END wk,
+                   hr, SUM(kwh) kwh
+            FROM full_readings WHERE day BETWEEN ? AND ?
+            GROUP BY month, wk, hr""",
+        (*hol, start, end),
+    ).fetchall()
+    out = {}
     for r in rows:
-        g = _groups(conn, r["d0"], r["d1"])
-        c = _plan_costs(g)
-        m = mo[r["month"]]
-        out.append({"month": r["month"], "days": m["days"], "kwh": m["kwh"],
-                    "actual_cost": m["cost"],
-                    "E-23": round(c["E-23"], 2), "E-28": round(c["E-28"], 2)})
+        out.setdefault(r["month"], []).append((int(r["month"][5:]), bool(r["wk"]), r["hr"], r["kwh"]))
     return out
+
+
+def comparison_range(conn, spec: str) -> tuple[str, str] | None:
+    """Turn a range name into (start, end) days. 12m and 3m use complete calendar
+    months. ytd is January to the last full day. A year such as 2025 is that year.
+    all is every day with data."""
+    st = status_info(conn)
+    first, end = st["first_day"], data_end(conn)
+    if not end:
+        return None
+    ey, em = int(end[:4]), int(end[5:7])
+    dim = calendar.monthrange(ey, em)[1]
+    last_full = (ey, em) if int(end[8:]) == dim else (ey, em - 1) if em > 1 else (ey - 1, 12)
+    if spec in ("12m", "3m"):
+        n = 12 if spec == "12m" else 3
+        idx = last_full[0] * 12 + last_full[1] - 1 - (n - 1)
+        start = f"{idx // 12:04d}-{idx % 12 + 1:02d}-01"
+        stop = _month_bounds(f"{last_full[0]:04d}-{last_full[1]:02d}")[1]
+        return max(start, first), min(stop, end)
+    if spec == "ytd":
+        return max(f"{ey}-01-01", first), end
+    if spec == "all":
+        return first, end
+    if spec.isdigit() and len(spec) == 4:
+        return max(f"{spec}-01-01", first), min(f"{spec}-12-31", end)
+    raise ValueError("range must be 12m, 3m, ytd, all or a year")
+
+
+def plan_comparison(conn, spec: str = "12m") -> dict:
+    """Real usage priced on each plan, per calendar month, with the SRP billed cost."""
+    rng = comparison_range(conn, spec)
+    empty = {"range": spec, "start": None, "end": None, "months": [], "totals": {},
+             "plans": list(plans.PLAN_IDS), "cheapest": None, "billed_total": None}
+    if rng is None or rng[0] > rng[1]:
+        return empty
+    start, end = rng
+    groups = _month_groups(conn, start, end)
+    dem = demand_kw(conn, start, end)
+    billed = {r["month"]: r for r in conn.execute(
+        """SELECT substr(day, 1, 7) month, SUM(cost) cost, COUNT(cost) nc, COUNT(*) n,
+                  SUM(kwh) kwh, COUNT(DISTINCT day) days
+           FROM full_readings WHERE day BETWEEN ? AND ? GROUP BY month""", (start, end))}
+    months, totals = [], {p: 0.0 for p in plans.PLAN_IDS}
+    demand_total, billed_total, billed_ok = 0.0, 0.0, True
+    for mo in sorted(groups):
+        b = billed[mo]
+        y, m = int(mo[:4]), int(mo[5:])
+        row = {"month": mo, "days": b["days"], "days_in_month": calendar.monthrange(y, m)[1],
+               "kwh": round(b["kwh"], 2),
+               "billed": round(b["cost"], 2) if b["nc"] == b["n"] else None, "cost": {}}
+        for p in plans.PLAN_IDS:
+            c = plans.cost(p, groups[mo])
+            if p in plans.DEMAND and mo in dem:
+                kw, n = dem[mo]
+                d = kw * plans.DEMAND[p][plans.season(m)]
+                row["demand_kw"], row["demand_days"], row["demand_charge"] = round(kw, 3), n, round(d, 2)
+                c += d
+                demand_total += d
+            row["cost"][p] = round(c, 2)
+            totals[p] += c
+        if row["billed"] is None:
+            billed_ok = False
+        else:
+            billed_total += row["billed"]
+        months.append(row)
+    low = min(totals.values())
+    base = totals["E-23"]
+    out_t = {p: {"total": round(t, 2), "vs_cheapest": round(t - low, 2),
+                 "vs_e23": round(t - base, 2)} for p, t in totals.items()}
+    out_t["E-16"]["demand_charge"] = round(demand_total, 2)
+    return {"range": spec, "start": start, "end": end, "months": months, "totals": out_t,
+            "plans": list(plans.PLAN_IDS), "cheapest": min(totals, key=totals.get),
+            "billed_total": round(billed_total, 2) if billed_ok and months else None,
+            "kwh": round(sum(r["kwh"] for r in months), 1)}

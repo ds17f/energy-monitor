@@ -101,53 +101,26 @@ class QueryTests(unittest.TestCase):
     def test_shares(self):
         s = queries.window_stats(self.c, "2026-03-02", "2026-03-15")
         self.assertAlmostEqual(s["avg_kwh_per_day"], 30)
-        self.assertAlmostEqual(s["super_offpeak_share"], 7 / 30, places=3)
-        # on-peak: 3 hours on 10 weekdays out of 14 days
-        self.assertAlmostEqual(s["onpeak_share"], 30 / 420, places=3)
+        e28, e16 = s["shares"]["E-28"], s["shares"]["E-16"]
+        self.assertAlmostEqual(e28["super_offpeak"], 7 / 30, places=3)
+        # E-28 on-peak: 3 hours on 10 weekdays out of 14 days
+        self.assertAlmostEqual(e28["onpeak"], 30 / 420, places=3)
+        # E-16 on-peak: 5 hours on 10 weekdays
+        self.assertAlmostEqual(e16["onpeak"], 50 / 420, places=3)
 
     def test_status_and_empty(self):
         self.assertEqual(queries.status_info(self.c)["data_through"], "2026-03-15")
         e = db.connect(tmp_db())
         self.assertIsNone(queries.status_info(e)["data_through"])
-        self.assertEqual(queries.summary(e, [])["data_end"], None)
+        self.assertEqual(queries.summary(e)["data_end"], None)
 
     def test_summary_last_year_missing(self):
-        s = queries.summary(self.c, [{"id": "x", "date": "2026-03-10", "label": "x", "kind": "o",
-                                      "placeholder": False, "note": ""}])
+        s = queries.summary(self.c)
         self.assertEqual(s["last7"]["days"], 7)
         self.assertEqual(s["last7_last_year"]["days"], 0)
         self.assertIsNone(s["last7_last_year"]["avg_kwh_per_day"])
-        self.assertEqual(s["event"]["before30"]["days"], 8)
-
-
-class CompareTests(unittest.TestCase):
-    def test_before_after_moves_load(self):
-        # Before 2026-03-10: 3 kWh at hours 0-6. After: 3 kWh at hours 8-14.
-        fn = lambda d, h: (3.0 if h < 7 else 0.5) if d.isoformat() < "2026-03-10" else (3.0 if 8 <= h < 15 else 0.5)
-        c = db.connect(tmp_db())
-        db.upsert_readings(c, make_rows("2026-02-01", 60, fn), "csv")
-        r = queries.compare(c, "2026-03-10", 7)
-        b, a = r["before"], r["after"]
-        self.assertEqual((b["start"], b["end"], b["days"]), ("2026-03-03", "2026-03-09", 7))
-        self.assertEqual((a["start"], a["end"], a["days"]), ("2026-03-10", "2026-03-16", 7))
-        self.assertEqual(b["avg_kwh_by_hour"][2], 3.0)
-        self.assertEqual(a["avg_kwh_by_hour"][2], 0.5)
-        self.assertEqual(a["avg_kwh_by_hour"][10], 3.0)
-        self.assertGreater(a["super_offpeak_share"], b["super_offpeak_share"])
-        # Same kWh before and after: usage did not change, but E-28 cost falls.
-        self.assertAlmostEqual(r["delta_kwh_per_day"], 0.0)
-        self.assertLess(a["plan_cost_per_day"]["E-28"], b["plan_cost_per_day"]["E-28"])
-        self.assertAlmostEqual(a["plan_cost_per_day"]["E-23"], b["plan_cost_per_day"]["E-23"], places=3)
-
-    def test_after_truncated_and_future(self):
-        c = db.connect(tmp_db())
-        db.upsert_readings(c, make_rows("2026-03-01", 12), "csv")
-        r = queries.compare(c, "2026-03-10", 30)
-        self.assertEqual((r["after"]["end"], r["after"]["days"]), ("2026-03-12", 3))
-        f = queries.compare(c, "2026-06-01", 30)
-        self.assertEqual(f["after"]["days"], 0)
-        self.assertIsNone(f["after"]["avg_kwh_per_day"])
-        self.assertIsNone(f["delta_pct"])
+        self.assertEqual(s["last30"]["days"], 14)
+        self.assertNotIn("event", s)
 
 
 class PlanTests(unittest.TestCase):
@@ -158,6 +131,36 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(plans.rate("E-28", 1, False, 9), 0.0432)   # super off-peak every day
         self.assertEqual(plans.rate("E-28", 5, True, 15), 0.1506)   # 3 p.m. is off-peak
         self.assertEqual(plans.rate("E-28", 5, True, 14), 0.0395)
+
+    def test_e16_rates_and_periods(self):
+        self.assertEqual(plans.rate("E-16", 1, True, 17), 0.1119)   # 5 p.m. on-peak
+        self.assertEqual(plans.rate("E-16", 8, True, 21), 0.1654)   # 9 p.m. still on-peak
+        self.assertEqual(plans.rate("E-16", 8, True, 22), 0.0996)   # 10 p.m. off-peak
+        self.assertEqual(plans.rate("E-16", 5, True, 10), 0.0393)
+        self.assertEqual(plans.DEMAND["E-16"]["summer_peak"], 17.78)
+
+    def test_period_classification(self):
+        self.assertEqual(plans.period("E-23", True, 19), "all")
+        self.assertEqual(plans.period("E-28", True, 18), "on")
+        self.assertEqual(plans.period("E-28", True, 17), "off")
+        self.assertEqual(plans.period("E-28", True, 21), "off")
+        self.assertEqual(plans.period("E-28", False, 19), "off")     # weekend or holiday
+        self.assertEqual(plans.period("E-28", False, 9), "super")    # every day
+        self.assertEqual(plans.period("E-16", True, 17), "on")
+        self.assertEqual(plans.period("E-16", False, 17), "off")
+        self.assertEqual(plans.period("E-16", True, 14), "super")
+        self.assertEqual(plans.period("E-16", True, 15), "off")
+        # 2026-07-03 is an SRP holiday on a Friday, 2026-07-06 a normal Monday.
+        self.assertIn("2026-07-03", plans.holidays(2026))
+        self.assertNotIn("2026-07-06", plans.holidays(2026))
+
+    def test_plan_info(self):
+        self.assertEqual(plans.plan_info("E-23")["periods"], [])
+        i = plans.plan_info("E-16")
+        self.assertEqual([p["key"] for p in i["periods"]], ["super", "on", "off"])
+        self.assertEqual(i["rates_cents"]["winter"]["super"], 4.38)
+        self.assertEqual(i["demand_per_kw"]["winter"], 9.61)
+        self.assertIsNone(plans.plan_info("E-28")["demand_per_kw"])
 
     def test_cost(self):
         g = [(8, True, 19, 2.0), (8, True, 9, 10.0)]
@@ -180,14 +183,120 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(g[(7, False, 19)], 1.0)
 
 
+class DemandAndComparisonTests(unittest.TestCase):
+    def _db(self):
+        # July 2026. Fri 3 is a holiday, Sat 4 and Sun 5 are weekend days.
+        # On-peak hours 17-21 use 1 kWh, with a peak of 4 kWh at 19:00 on Mon 6 and
+        # 2 kWh at 18:00 on Tue 7. The holiday and weekend peak at 9 kWh (ignored).
+        def fn(d, h):
+            if d.isoformat() in ("2026-07-03", "2026-07-04", "2026-07-05"):
+                return 9.0 if h == 19 else 0.5
+            if h == 19 and d.day == 6:
+                return 4.0
+            if h == 18 and d.day == 7:
+                return 2.0
+            return 1.0 if 17 <= h <= 21 else 0.5
+        c = db.connect(tmp_db())
+        db.upsert_readings(c, make_rows("2026-07-01", 10, fn), "csv")
+        return c
+
+    def test_demand_daily_max_mean(self):
+        c = self._db()
+        d = queries.demand_kw(c, "2026-07-01", "2026-07-10")
+        kw, n = d["2026-07"]
+        # Weekdays: Wed 1, Thu 2, Mon 6, Tue 7, Wed 8, Thu 9, Fri 10 (Fri 3 is a holiday).
+        self.assertEqual(n, 7)
+        self.assertAlmostEqual(kw, (1 + 1 + 4 + 2 + 1 + 1 + 1) / 7)
+
+    def test_demand_ignores_hours_outside_window(self):
+        c = db.connect(tmp_db())
+        # Big load at 16:00 and 22:00 only. On-peak (17-21) stays at 1 kWh.
+        db.upsert_readings(c, make_rows("2026-01-05", 5, lambda d, h: 8.0 if h in (16, 22) else 1.0), "csv")
+        kw, n = queries.demand_kw(c, "2026-01-05", "2026-01-09")["2026-01"]
+        self.assertEqual((kw, n), (1.0, 5))
+
+    def test_comparison_prices_and_demand(self):
+        c = self._db()
+        r = queries.plan_comparison(c, "all")
+        self.assertEqual((r["start"], r["end"]), ("2026-07-01", "2026-07-10"))
+        m = r["months"][0]
+        self.assertEqual(m["days"], 10)
+        kwh = m["kwh"]
+        self.assertAlmostEqual(m["cost"]["E-23"], kwh * 0.1398, places=1)
+        want_kw = (1 + 1 + 4 + 2 + 1 + 1 + 1) / 7
+        self.assertAlmostEqual(m["demand_kw"], want_kw, places=3)
+        self.assertAlmostEqual(m["demand_charge"], want_kw * 17.78, places=1)
+        self.assertNotIn("demand_charge", dict(m["cost"]))
+        self.assertGreater(m["cost"]["E-16"], m["demand_charge"])
+        t = r["totals"]
+        self.assertEqual(t["E-23"]["vs_e23"], 0)
+        self.assertAlmostEqual(t["E-16"]["vs_e23"], t["E-16"]["total"] - t["E-23"]["total"], places=2)
+        low = min(v["total"] for v in t.values())
+        self.assertEqual(t[r["cheapest"]]["vs_cheapest"], 0)
+        self.assertAlmostEqual(t["E-28"]["vs_cheapest"], t["E-28"]["total"] - low, places=2)
+        self.assertAlmostEqual(r["billed_total"], 240 * 0.1, places=2)
+
+    def test_ranges(self):
+        c = db.connect(tmp_db())
+        db.upsert_readings(c, make_rows("2025-01-01", 500), "csv")  # to 2026-05-15
+        self.assertEqual(queries.comparison_range(c, "12m"), ("2025-05-01", "2026-04-30"))
+        self.assertEqual(queries.comparison_range(c, "3m"), ("2026-02-01", "2026-04-30"))
+        self.assertEqual(queries.comparison_range(c, "ytd"), ("2026-01-01", "2026-05-15"))
+        self.assertEqual(queries.comparison_range(c, "2025"), ("2025-01-01", "2025-12-31"))
+        self.assertEqual(queries.comparison_range(c, "all"), ("2025-01-01", "2026-05-15"))
+        r = queries.plan_comparison(c, "12m")
+        self.assertEqual(len(r["months"]), 12)
+        with self.assertRaises(ValueError):
+            queries.comparison_range(c, "bad")
+        self.assertEqual(queries.plan_comparison(db.connect(tmp_db()))["months"], [])
+
+
+class ApiTests(unittest.TestCase):
+    def test_endpoints(self):
+        import threading, urllib.request, urllib.error
+        from http.server import ThreadingHTTPServer
+        from energy_monitor import server
+        path = tmp_db()
+        c = db.connect(path)
+        db.upsert_readings(c, make_rows("2026-01-01", 60), "csv")
+        c.close()
+        cfg = types.SimpleNamespace(db_path=path, events_file=Path(tempfile.mkdtemp()) / "e.json",
+                                    update_at="07:00")
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.make_handler(cfg, {}))
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{httpd.server_address[1]}"
+        try:
+            def get(u):
+                return json.load(urllib.request.urlopen(base + u))
+            r = get("/api/plan-comparison?range=all")
+            self.assertEqual(r["plans"], ["E-23", "E-28", "E-16"])
+            self.assertEqual(len(r["months"]), 3)
+            self.assertIn("E-16", r["totals"])
+            self.assertEqual(get("/api/plan-comparison")["range"], "12m")
+            p = get("/api/plans")
+            self.assertEqual([x["id"] for x in p["plans"]], ["E-23", "E-28", "E-16"])
+            self.assertIn("2026-07-03", p["holidays"])
+            self.assertEqual(get("/api/summary")["last7"]["days"], 7)
+            with self.assertRaises(urllib.error.HTTPError) as e:
+                get("/api/plan-comparison?range=nope")
+            self.assertEqual(e.exception.code, 400)
+            for gone in ("/api/compare?date=2026-02-01", "/api/costs"):
+                with self.assertRaises(urllib.error.HTTPError) as e:
+                    get(gone)
+                self.assertEqual(e.exception.code, 404)
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
+
 class EventTests(unittest.TestCase):
     def test_load_sort_and_defaults(self):
         f = Path(tempfile.mkdtemp()) / "e.json"
-        f.write_text(json.dumps({"events": [{"date": "2026-12-05", "label": "B", "kind": "pool"},
+        f.write_text(json.dumps({"events": [{"date": "2026-12-05", "label": "B", "kind": "hvac"},
                                             {"date": "2026-01-01", "label": "A"}]}))
         ev = events.load_events(f)
         self.assertEqual([e["label"] for e in ev], ["A", "B"])
-        self.assertEqual(ev[1]["id"], "2026-12-05-pool")
+        self.assertEqual(ev[1]["id"], "2026-12-05-hvac")
         self.assertEqual(events.most_recent(ev, "2026-06-01")["label"], "A")
         self.assertIsNone(events.most_recent(ev, "2025-01-01"))
 
